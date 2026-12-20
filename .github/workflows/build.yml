@@ -32,6 +32,13 @@ jobs:
         run: |
           curl -LSs "https://raw.githubusercontent.com/rifsxd/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy
 
+      - name: Fix KSU-Next for backported nofault API
+        run: |
+          # this tree already has copy_to_kernel_nofault(); probe_kernel_write() does not exist
+          sed -i 's/#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)/#if 0/' KernelSU-Next/kernel/hook/patch_memory.c
+          sed -n 10,17p KernelSU-Next/kernel/hook/patch_memory.c
+          grep -rn "probe_kernel_" KernelSU-Next/kernel | head || true
+
       - name: Add SUSFS (kernel-4.19)
         run: |
           git clone --depth 1 -b kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git ../susfs
