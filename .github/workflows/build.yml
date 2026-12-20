@@ -70,6 +70,12 @@ jobs:
           CONFIG_KSU_SUSFS_ENABLE_LOG=y
           EOF
 
+      - name: Fix old-clang warning flags
+        run: |
+          grep -rl --include="Makefile*" --include="*.mk" -e "-Wno-unused-but-set-variable" drivers/gpu/mediatek \
+            | xargs -r sed -i 's/-Wno-unused-but-set-variable//g'
+          grep -rn "unused-but-set-variable" drivers/gpu/mediatek --include="Makefile*" --include="*.mk" | head || true
+
       - name: Build
         run: |
           export ARCH=arm64 SUBARCH=arm64
@@ -79,7 +85,7 @@ jobs:
           set -o pipefail
           clang --version | head -1
           make $ARGS blossom_defconfig 2>&1 | tee build.log
-          if ! make $ARGS -j$(nproc) 2>&1 | tee -a build.log > /dev/null; then
+          if ! make $ARGS KCFLAGS="-Wno-unknown-warning-option" -j$(nproc) 2>&1 | tee -a build.log > /dev/null; then
             echo "=== BUILD FAILED, first errors: ==="
             grep -n -E "error:|Error [0-9]|undefined reference|No such file" build.log | head -30
             exit 1
