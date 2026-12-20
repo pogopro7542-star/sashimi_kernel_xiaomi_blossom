@@ -2,6 +2,19 @@ name: Build sashimi kernel (KSU + SUSFS + OC)
 
 on:
   workflow_dispatch:
+    inputs:
+      ksu:
+        description: "Include KernelSU-Next"
+        type: boolean
+        default: true
+      susfs:
+        description: "Include SUSFS (needs KSU)"
+        type: boolean
+        default: true
+      oc:
+        description: "Include CPU/GPU overclock edits"
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -29,10 +42,12 @@ jobs:
           echo "$HOME/clang/tc/clang-r383902/bin" >> $GITHUB_PATH
 
       - name: Add KernelSU-Next (legacy branch, non-GKI)
+        if: ${{ inputs.ksu }}
         run: |
           curl -LSs "https://raw.githubusercontent.com/rifsxd/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy
 
       - name: Fix KSU-Next for backported nofault API
+        if: ${{ inputs.ksu }}
         run: |
           # this tree already has copy_to_kernel_nofault(); probe_kernel_write() does not exist
           sed -i 's/#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)/#if 0/' KernelSU-Next/kernel/hook/patch_memory.c
@@ -40,6 +55,7 @@ jobs:
           grep -rn "probe_kernel_" KernelSU-Next/kernel | head || true
 
       - name: Add SUSFS (kernel-4.19)
+        if: ${{ inputs.susfs }}
         run: |
           git clone --depth 1 -b kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git ../susfs
           cp ../susfs/kernel_patches/fs/* fs/
@@ -49,6 +65,7 @@ jobs:
           find . -name "*.rej" -print
 
       - name: Overclock tables (CPU capped at what your phone really holds)
+        if: ${{ inputs.oc }}
         run: |
           D=drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6765
           # L cluster 2200 MHz, LL cluster 1700 MHz (measured real ceiling)
@@ -63,12 +80,16 @@ jobs:
 
       - name: Enable KSU + SUSFS configs
         run: |
+          if [ "${{ inputs.ksu }}" = "true" ]; then
           cat >> arch/arm64/configs/blossom_defconfig <<'EOF'
           CONFIG_KSU=y
-          # KSU-Next legacy needs a hook mode: syscall table patching (non-GKI, kernel >= 4.17)
           # CONFIG_KSU_MANUAL_HOOK is not set
           # CONFIG_KSU_KPROBES_HOOK is not set
           CONFIG_KSU_SYSCALL_TABLE_HOOK=y
+          EOF
+          fi
+          if [ "${{ inputs.ksu }}" = "true" ] && [ "${{ inputs.susfs }}" = "true" ]; then
+          cat >> arch/arm64/configs/blossom_defconfig <<'EOF'
           CONFIG_KSU_SUSFS=y
           CONFIG_KSU_SUSFS_SUS_PATH=y
           CONFIG_KSU_SUSFS_SUS_MOUNT=y
@@ -77,6 +98,8 @@ jobs:
           CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
           CONFIG_KSU_SUSFS_ENABLE_LOG=y
           EOF
+          fi
+          tail -n 15 arch/arm64/configs/blossom_defconfig
 
       - name: Fix old-clang warning flags
         run: |
@@ -110,7 +133,7 @@ jobs:
           cat > ak3/anykernel.sh <<'AKEOF'
           # AnyKernel3 Ramdisk Mod Script - Sashimi (Redmi 9A / Helio G25)
           properties() { '
-          kernel.string=Sashimi KSU+SUSFS OC test build
+          kernel.string=Sashimi test build (ksu=${{ inputs.ksu }} susfs=${{ inputs.susfs }} oc=${{ inputs.oc }})
           do.devicecheck=1
           do.modules=0
           do.systemless=0
@@ -138,14 +161,14 @@ jobs:
           flash_boot;
           AKEOF
           sed -i 's/^          //' ak3/anykernel.sh
-          cd ak3 && zip -r9 ../sashimi-ksu-susfs-oc.zip . -x ".git*"
+          cd ak3 && zip -r9 ../sashimi-ksu${{ inputs.ksu }}-susfs${{ inputs.susfs }}-oc${{ inputs.oc }}.zip . -x ".git*"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: sashimi-test-build
           path: |
-            sashimi-ksu-susfs-oc.zip
+            sashimi-ksu${{ inputs.ksu }}-susfs${{ inputs.susfs }}-oc${{ inputs.oc }}.zip
             build.log
 
       - name: Notify (Telegram, optional)
