@@ -11,6 +11,13 @@ on:
         description: "Include SUSFS (needs KSU)"
         type: boolean
         default: true
+      hook:
+        description: "KSU hook mode"
+        type: choice
+        options:
+          - kprobes
+          - syscall_table
+        default: kprobes
       oc:
         description: "Include CPU/GPU overclock edits"
         type: boolean
@@ -81,12 +88,23 @@ jobs:
       - name: Enable KSU + SUSFS configs
         run: |
           if [ "${{ inputs.ksu }}" = "true" ]; then
+          echo "CONFIG_KSU=y" >> arch/arm64/configs/blossom_defconfig
+          echo "# CONFIG_KSU_MANUAL_HOOK is not set" >> arch/arm64/configs/blossom_defconfig
+          if [ "${{ inputs.hook }}" = "kprobes" ]; then
           cat >> arch/arm64/configs/blossom_defconfig <<'EOF'
-          CONFIG_KSU=y
-          # CONFIG_KSU_MANUAL_HOOK is not set
+          CONFIG_KPROBES=y
+          CONFIG_HAVE_KPROBES=y
+          CONFIG_KRETPROBES=y
+          CONFIG_KPROBE_EVENTS=y
+          CONFIG_KSU_KPROBES_HOOK=y
+          # CONFIG_KSU_SYSCALL_TABLE_HOOK is not set
+          EOF
+          else
+          cat >> arch/arm64/configs/blossom_defconfig <<'EOF'
           # CONFIG_KSU_KPROBES_HOOK is not set
           CONFIG_KSU_SYSCALL_TABLE_HOOK=y
           EOF
+          fi
           fi
           if [ "${{ inputs.ksu }}" = "true" ] && [ "${{ inputs.susfs }}" = "true" ]; then
           cat >> arch/arm64/configs/blossom_defconfig <<'EOF'
@@ -116,6 +134,7 @@ jobs:
           set -o pipefail
           clang --version | head -1
           make $ARGS blossom_defconfig 2>&1 | tee build.log
+          grep -E "CONFIG_KSU|CONFIG_KPROBES|CONFIG_KRETPROBES" out/.config | tee -a build.log
           if ! make $ARGS KCFLAGS="-Wno-unknown-warning-option" -j$(nproc) 2>&1 | tee -a build.log > /dev/null; then
             echo "=== BUILD FAILED, first errors: ==="
             echo "--- compiler errors ---"
@@ -133,7 +152,7 @@ jobs:
           cat > ak3/anykernel.sh <<'AKEOF'
           # AnyKernel3 Ramdisk Mod Script - Sashimi (Redmi 9A / Helio G25)
           properties() { '
-          kernel.string=Sashimi test build (ksu=${{ inputs.ksu }} susfs=${{ inputs.susfs }} oc=${{ inputs.oc }})
+          kernel.string=Sashimi test build (ksu=${{ inputs.ksu }} susfs=${{ inputs.susfs }} hook=${{ inputs.hook }} oc=${{ inputs.oc }})
           do.devicecheck=1
           do.modules=0
           do.systemless=0
@@ -161,14 +180,14 @@ jobs:
           flash_boot;
           AKEOF
           sed -i 's/^          //' ak3/anykernel.sh
-          cd ak3 && zip -r9 ../sashimi-ksu${{ inputs.ksu }}-susfs${{ inputs.susfs }}-oc${{ inputs.oc }}.zip . -x ".git*"
+          cd ak3 && zip -r9 ../sashimi-ksu${{ inputs.ksu }}-susfs${{ inputs.susfs }}-${{ inputs.hook }}-oc${{ inputs.oc }}.zip . -x ".git*"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: sashimi-test-build
           path: |
-            sashimi-ksu${{ inputs.ksu }}-susfs${{ inputs.susfs }}-oc${{ inputs.oc }}.zip
+            sashimi-ksu${{ inputs.ksu }}-susfs${{ inputs.susfs }}-${{ inputs.hook }}-oc${{ inputs.oc }}.zip
             build.log
 
       - name: Notify (Telegram, optional)
