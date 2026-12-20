@@ -76,8 +76,14 @@ jobs:
           ARGS="O=out CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy \
                 OBJDUMP=llvm-objdump STRIP=llvm-strip CLANG_TRIPLE=aarch64-linux-gnu- \
                 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
-          make $ARGS blossom_defconfig
-          make $ARGS -j$(nproc) 2>&1 | tee build.log | tail -n 40
+          set -o pipefail
+          clang --version | head -1
+          make $ARGS blossom_defconfig 2>&1 | tee build.log
+          if ! make $ARGS -j$(nproc) 2>&1 | tee -a build.log > /dev/null; then
+            echo "=== BUILD FAILED, first errors: ==="
+            grep -n -E "error:|Error [0-9]|undefined reference|No such file" build.log | head -30
+            exit 1
+          fi
           ls out/arch/arm64/boot/
 
       - name: Package with AnyKernel3
