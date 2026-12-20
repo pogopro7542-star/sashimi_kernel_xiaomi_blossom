@@ -1,0 +1,103 @@
+name: Build sashimi kernel (KSU + SUSFS + OC)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Free disk + install deps
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio zip \
+            python3 git curl wget lz4 ccache device-tree-compiler \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Get clang (AOSP r383902, same as build.config)
+        run: |
+          mkdir -p $HOME/clang && cd $HOME/clang
+          git clone --depth 1 -b android11-release \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 \
+            --filter=blob:none --sparse tc
+          cd tc && git sparse-checkout set clang-r383902
+          echo "$HOME/clang/tc/clang-r383902/bin" >> $GITHUB_PATH
+
+      - name: Add KernelSU-Next (legacy branch, non-GKI)
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/rifsxd/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy
+
+      - name: Add SUSFS (kernel-4.19)
+        run: |
+          git clone --depth 1 -b kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git ../susfs
+          cp ../susfs/kernel_patches/fs/* fs/
+          cp ../susfs/kernel_patches/include/linux/* include/linux/
+          patch -p1 < ../susfs/kernel_patches/50_add_susfs_in_kernel-4.19.patch || true
+          # any .rej files mean a hunk failed - they are listed here
+          find . -name "*.rej" -print
+
+      - name: Overclock tables (CPU capped at what your phone really holds)
+        run: |
+          D=drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6765
+          # L cluster 2200 MHz, LL cluster 1700 MHz (measured real ceiling)
+          sed -i 's/CPU_DVFS_FREQ0_L_FY .*/CPU_DVFS_FREQ0_L_FY    2200000    \/* KHz *\//' $D/mtk_cpufreq_opp_table.h
+          sed -i 's/CPU_DVFS_FREQ0_LL_FY .*/CPU_DVFS_FREQ0_LL_FY   1700000    \/* KHz *\//' $D/mtk_cpufreq_opp_table.h
+          # PV table must match or firmware ignores the change
+          sed -i '0,/{ 2351, 96, 1, 1 }/s//{ 2200, 96, 1, 1 }/' $D/mtk_cpufreq_opp_pv_table.h
+          sed -i '0,/{ 1701, 96, 1, 1 }/s//{ 1700, 96, 1, 1 }/' $D/mtk_cpufreq_opp_pv_table.h
+          # GPU: top step 680 MHz (known-good), segment 3 table
+          sed -i 's/SEG3_GPU_DVFS_FREQ0\t\t\t(850000)/SEG3_GPU_DVFS_FREQ0\t\t\t(680000)/' drivers/gpu/mediatek/gpufreq/mt6765/mtk_gpufreq_core.h
+          git diff --stat
+
+      - name: Enable KSU + SUSFS configs
+        run: |
+          cat >> arch/arm64/configs/blossom_defconfig <<'EOF'
+          CONFIG_KSU=y
+          CONFIG_KPROBES=y
+          CONFIG_HAVE_KPROBES=y
+          CONFIG_KPROBE_EVENTS=y
+          CONFIG_KSU_SUSFS=y
+          CONFIG_KSU_SUSFS_SUS_PATH=y
+          CONFIG_KSU_SUSFS_SUS_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_KSTAT=y
+          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+          CONFIG_KSU_SUSFS_ENABLE_LOG=y
+          EOF
+
+      - name: Build
+        run: |
+          export ARCH=arm64 SUBARCH=arm64
+          ARGS="O=out CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy \
+                OBJDUMP=llvm-objdump STRIP=llvm-strip CLANG_TRIPLE=aarch64-linux-gnu- \
+                CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          make $ARGS blossom_defconfig
+          make $ARGS -j$(nproc) 2>&1 | tee build.log | tail -n 40
+          ls out/arch/arm64/boot/
+
+      - name: Package with AnyKernel3
+        run: |
+          git clone --depth 1 https://github.com/osm0sis/AnyKernel3 ak3
+          cp out/arch/arm64/boot/Image.gz-dtb ak3/ 2>/dev/null || cp out/arch/arm64/boot/Image.gz ak3/
+          cd ak3 && zip -r9 ../sashimi-ksu-susfs-oc.zip . -x ".git*"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sashimi-test-build
+          path: |
+            sashimi-ksu-susfs-oc.zip
+            build.log
+
+      - name: Notify (Telegram, optional)
+        if: always()
+        run: |
+          [ -z "${{ secrets.TG_TOKEN }}" ] && exit 0
+          curl -s "https://api.telegram.org/bot${{ secrets.TG_TOKEN }}/sendMessage" \
+            -d chat_id="${{ secrets.TG_CHAT }}" \
+            -d text="Sashimi test build: ${{ job.status }} - check the Actions artifacts"
