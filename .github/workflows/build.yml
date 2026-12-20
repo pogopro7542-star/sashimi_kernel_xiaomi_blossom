@@ -87,7 +87,10 @@ jobs:
           make $ARGS blossom_defconfig 2>&1 | tee build.log
           if ! make $ARGS KCFLAGS="-Wno-unknown-warning-option" -j$(nproc) 2>&1 | tee -a build.log > /dev/null; then
             echo "=== BUILD FAILED, first errors: ==="
-            grep -n -E "error:|Error [0-9]|undefined reference|No such file" build.log | head -30
+            echo "--- compiler errors ---"
+            grep -n -i -E "error|undefined|fatal|implicit declaration|No rule|No such file" build.log | grep -v "Werror" | head -40
+            echo "--- context before first kernelsu/susfs failure ---"
+            grep -n -B25 -m1 -E "drivers/kernelsu\] Error|fs/susfs|\.o\] Error" build.log | cut -c1-220
             exit 1
           fi
           ls out/arch/arm64/boot/
